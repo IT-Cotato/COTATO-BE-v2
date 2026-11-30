@@ -287,6 +287,12 @@ public class MinusPointService {
 	}
 
 	public MyMinusPointRecordsResponse findMyMinusPointRecords(Member member, Integer month) {
+		return buildMyMinusPointRecords(member, month, true);
+	}
+
+	private MyMinusPointRecordsResponse buildMyMinusPointRecords(
+		Member member, Integer month, boolean onlyClosedSessions
+	) {
 		Optional<Generation> generationOpt = generationReader.findByDateOptional(LocalDate.now());
 		if (generationOpt.isEmpty()) {
 			return MyMinusPointRecordsResponse.empty(null);
@@ -312,17 +318,10 @@ public class MinusPointService {
 			.collect(Collectors.toMap(Attendance::getSessionId, Function.identity()));
 		List<Long> attendanceIds = attendances.stream().map(Attendance::getId).toList();
 
-		// 종료된 출석만 필터링
+		// 세션 표시 여부는 조회 목적에 따라 아래의 회차 반복에서 결정한다.
 		LocalDateTime now = LocalDateTime.now();
 		Map<Long, AttendanceRecord> attendanceRecordByAttendanceId =
 			attendanceRecordRepository.findAllByAttendanceIdsInQueryAndMemberId(attendanceIds, member.getId()).stream()
-				.filter(ar -> {
-					Attendance attendance = attendances.stream()
-						.filter(a -> a.getId().equals(ar.getAttendanceId()))
-						.findFirst()
-						.orElse(null);
-					return attendance != null && attendance.getLateDeadLine().isBefore(now);
-				})
 				.collect(Collectors.toMap(AttendanceRecord::getAttendanceId, Function.identity()));
 
 		// 세션별 기타 벌점
@@ -341,9 +340,9 @@ public class MinusPointService {
 		int cumulativeBeerNetworkingCount = 0;
 
 		for (Session session : sessions) {
-			// 아직 종료되지 않은 세션은 건너뜀
+			// 기존 주차별 상세는 마감 후에만 해당 회차를 표시한다.
 			Attendance attendance = attendanceBySessionId.get(session.getId());
-			if (attendance != null && !attendance.getLateDeadLine().isBefore(now)) {
+			if (onlyClosedSessions && attendance != null && !attendance.getLateDeadLine().isBefore(now)) {
 				continue;
 			}
 
@@ -414,24 +413,24 @@ public class MinusPointService {
 		return MyMinusPointRecordsResponse.of(generation.getId(), records);
 	}
 
-	/** 기존 주차별 API는 유지하고 새 API에서만 세션 외 상점을 합친다. */
+	/** 진행 중인 회차의 저장된 점수와 세션 외 수동 상점을 통합한다. */
 	public MyPointTimelineResponse findMyPointTimeline(Member member, Integer month) {
 		if (month != null && (month < 1 || month > 12)) {
 			throw new AppException(ErrorCode.INVALID_INPUT);
 		}
-		// 1. 현재 기수·본인 소속 검증과 기존 세션 계산을 그대로 재사용한다.
-		MyMinusPointRecordsResponse legacy = findMyMinusPointRecords(member, null);
-		if (legacy.generationId() == null) {
+		// 1. 기수 전체의 저장된 회차 점수로 요약에 포함된 점수의 근거를 표시한다.
+		MyMinusPointRecordsResponse sessionRecords = buildMyMinusPointRecords(member, null, false);
+		if (sessionRecords.generationId() == null) {
 			return new MyPointTimelineResponse(null, List.of());
 		}
 		List<MyPointTimelineRecordResponse> timeline = new ArrayList<>();
-		for (int index = 0; index < legacy.records().size(); index++) {
-			MyMinusPointRecordResponse record = legacy.records().get(index);
+		for (int index = 0; index < sessionRecords.records().size(); index++) {
+			MyMinusPointRecordResponse record = sessionRecords.records().get(index);
 			timeline.add(new MyPointTimelineRecordResponse("session-" + record.sessionId() + "-" + index, "SESSION",
 				record.week(), record.sessionDateTime(), record.content(), record.pointType(), record.point(), 0));
 		}
 		// 2. 세션이 0개여도 수동 부여 이력은 독립적으로 존재할 수 있다.
-		manualBonusPointRepository.findAllByGenerationIdAndMemberIdAndCancelledAtIsNull(legacy.generationId(),
+		manualBonusPointRepository.findAllByGenerationIdAndMemberIdAndCancelledAtIsNull(sessionRecords.generationId(),
 			member.getId()).forEach(point -> timeline.add(new MyPointTimelineRecordResponse("manual-" + point.getId(),
 				"MANUAL", null, point.getCreatedAt(), point.getReason(), PointType.BONUS, point.getPoints(), 0)));
 		// 안정 정렬로 같은 시각의 기존 세션 계산 순서와 숫자 ID순 수동 부여 순서를 유지한다.
@@ -447,7 +446,7 @@ public class MinusPointService {
 				filtered.add(record.withCumulativePoint(cumulative));
 			}
 		}
-		return new MyPointTimelineResponse(legacy.generationId(), filtered);
+		return new MyPointTimelineResponse(sessionRecords.generationId(), filtered);
 	}
 
 	private int getAttendanceMinusPoint(AttendanceResult result) {
