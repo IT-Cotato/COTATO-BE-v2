@@ -13,7 +13,7 @@ build_id=$(docker image inspect -f '{{index .Config.Labels "cotato.homepage.buil
 test -n "$build_id"
 
 # 자동 배포는 기존 컨테이너의 시작 명령을 유지하므로 기본 실행 경로 외에 운영 경로도 검증한다.
-docker run --rm --network none --read-only --workdir / --entrypoint sh "$image" -ec '
+docker run --rm --network none --read-only --entrypoint sh "$image" -ec '
   test -x /__cacert_entrypoint.sh
   command -v java >/dev/null
   test -r /app.jar
@@ -40,6 +40,13 @@ docker run -d --name "$name" --network "$name" -p 127.0.0.1::8080 \
   -e AES_SECRET_KEY=smoke-test-only -e AES_SECRET_SALT=0123456789abcdef \
   -e GCS_PUBLIC_BUCKET=smoke "$image" >/dev/null
 base=http://$(docker port "$name" 8080/tcp | head -1)
+
+# 운영 배포 도구는 빈 WorkingDir과 명시적인 루트 경로도 구분한다. Docker가 병합한 실제 설정을 검사한다.
+working_dir=$(docker inspect -f '{{if .Config.WorkingDir}}{{.Config.WorkingDir}}{{end}}' "$name")
+if [[ -n "$working_dir" ]]; then
+  echo '기존 운영 컨테이너의 빈 작업 디렉터리를 유지할 수 없다.' >&2
+  exit 1
+fi
 
 if ! curl -fsS --retry 90 --retry-delay 1 --retry-all-errors --max-time 10 -o /dev/null "$base/actuator/health" 2>/dev/null; then
   echo '앱이 정상 상태가 되지 않는다.' >&2
