@@ -6,14 +6,11 @@ RUN apt-get update && \
     apt-get install -y curl && \
     rm -rf /var/lib/apt/lists/*
 
-# 작업 디렉토리 설정
-WORKDIR /app
-
 # 빌드된 JAR 파일의 경로를 변수로 정의
 ARG JAR_FILE=build/libs/*.jar
 
-# 호스트의 JAR 파일을 컨테이너로 복사
-COPY ${JAR_FILE} app.jar
+# Docker가 기존 운영 컨테이너의 빈 작업 디렉터리를 덮어쓰지 않도록 절대 경로를 쓴다.
+COPY ${JAR_FILE} /app/app.jar
 
 # 기존 운영 컨테이너가 유지하는 절대 경로도 동일한 JAR을 가리키게 한다.
 RUN ln -s /app/app.jar /app.jar
@@ -37,4 +34,4 @@ ENTRYPOINT ["java", \
     "-Djava.security.egd=file:/dev/./urandom", \
     "-Duser.timezone=Asia/Seoul", \
     "-jar", \
-    "app.jar"]
+    "/app/app.jar"]
