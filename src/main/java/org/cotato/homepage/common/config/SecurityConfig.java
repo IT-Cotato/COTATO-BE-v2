@@ -37,6 +37,7 @@ public class SecurityConfig {
 		"/v1/api/recruitments/subscribe",
 		"/v1/api/faq",
 		"/actuator/health",
+		"/actuator/info",
 	};
 
 	private final CorsFilter corsFilter;

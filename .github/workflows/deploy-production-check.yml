@@ -1,0 +1,58 @@
+name: Production Deploy Check
+
+# 배포 관련 파일을 바꾼 PR에서 운영 이미지를 미리 만들어 띄워 본다. 이미지를 게시하지 않고 비밀값도 쓰지 않는다.
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "deployment/gcp/**"
+      - "Dockerfile"
+      - "build.gradle"
+      - "src/main/resources/**"
+      - ".github/workflows/deploy-production*.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-test:
+    name: Deploy script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s deployment/gcp/tests -p 'test_*.py' -v
+
+  image:
+    name: Build and run image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: gradle
+
+      - name: Build
+        run: |
+          build_id="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          chmod +x gradlew
+          ./gradlew bootJar -PbuildId="$build_id"
+          docker build --platform linux/amd64 --provenance=false -t homepage-api-check \
+            --build-arg REVISION="$GITHUB_SHA" --build-arg BUILD_ID="$build_id" .
+
+      - name: Smoke test
+        run: bash deployment/gcp/smoke-test.sh homepage-api-check "$GITHUB_SHA"

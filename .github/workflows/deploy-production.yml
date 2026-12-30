@@ -1,177 +1,127 @@
-name: Deploy to Production Server
+name: Deploy to Production
 
+# main에 머지되면 백엔드 이미지를 만들어 GitHub 이미지 저장소(GHCR)에 올린다.
+# GitHub은 서버에 접속하지 않는다. 서버의 타이머가 1분마다 production 이미지를 확인해 교체한다.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "배포할 Tag (예: v2025.12.01)"
+      sha:
+        description: "되돌릴 버전의 40자리 커밋 (이미 이미지가 올라간 커밋만 가능)"
         required: true
         type: string
-  workflow_call: # 다른 워크플로우에서 호출 가능
-    inputs:
-      tag:
-        description: "배포할 Tag"
-        required: true
-        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+# 배포는 한 번에 하나씩 한다.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
 
 env:
-  DOCKER_IMAGE_NAME: cotato-homepage
+  IMAGE: ghcr.io/it-cotato/cotato-homepage-backend
+  SHA: ${{ inputs.sha || github.sha }}
 
 jobs:
-  retag-image:
-    name: Retag QA Image for Production
+  publish:
+    name: Publish image
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-
+      build_id: ${{ steps.promote.outputs.build_id }}
+    services:
+      redis:
+        image: redis:alpine
+        ports:
+          - 6379:6379
     steps:
-      - name: Extract version from tag
-        id: version
+      - name: Check commit format
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]'
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - if: github.event_name == 'push'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - if: github.event_name == 'push'
+        uses: actions/setup-java@v6
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: gradle
+
+      - name: Test and build
+        if: github.event_name == 'push'
         run: |
-          if [ "${{ inputs.tag }}" != "" ]; then
-            TAG="${{ inputs.tag }}"
-          elif [ "${{ github.event.inputs.tag }}" != "" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            TAG=${GITHUB_REF#refs/tags/}
+          chmod +x gradlew
+          ./gradlew test bootJar -PbuildId="$SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: Build image
+        if: github.event_name == 'push'
+        run: |
+          docker build --platform linux/amd64 --provenance=false -t "$IMAGE:$SHA" \
+            --build-arg REVISION="$SHA" \
+            --build-arg BUILD_ID="$SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" .
+
+      # 뜨지 않는 이미지가 서버까지 가지 않게 올리기 전에 확인한다.
+      - name: Smoke test
+        if: github.event_name == 'push'
+        run: bash deployment/gcp/smoke-test.sh "$IMAGE:$SHA" "$SHA"
+
+      - name: Push image
+        if: github.event_name == 'push'
+        run: docker push "$IMAGE:$SHA"
+
+      - name: Promote to production
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 옛 커밋의 재실행이 운영을 되돌리지 못하게 한다. 직접 실행한 되돌리기는 예외다.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [ "$head" != "$SHA" ]; then
+              echo "main의 최신 커밋이 아니라서 운영 이미지는 그대로 둔다." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           else
-            echo "❌ Error: This workflow must be triggered by a tag push or manual workflow_dispatch with a tag"
-            echo "Current ref: ${{ github.ref }}"
-            exit 1
+            docker pull "$IMAGE:$SHA"
           fi
+          # 되돌리기도 같은 방법으로 확인할 수 있게 이미지에 기록된 빌드 번호를 넘긴다.
+          build_id=$(docker image inspect -f '{{index .Config.Labels "cotato.homepage.build-id"}}' "$IMAGE:$SHA")
+          test -n "$build_id"
+          docker tag "$IMAGE:$SHA" "$IMAGE:production"
+          docker push "$IMAGE:production"
+          echo "build_id=$build_id" >> "$GITHUB_OUTPUT"
 
-          VERSION="${TAG#v}"
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Tag: $TAG"
-          echo "Version: $VERSION"
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Pull QA image and retag for production
-        run: |
-          QA_IMAGE="${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_IMAGE_NAME }}:${{ steps.version.outputs.version }}"
-          PROD_TAG="${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_IMAGE_NAME }}:${{ steps.version.outputs.tag }}"
-          PROD_LATEST="${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_IMAGE_NAME }}:production-latest"
-
-          echo "Pulling QA image: $QA_IMAGE"
-          docker pull $QA_IMAGE
-
-          echo "Tagging as: $PROD_TAG"
-          docker tag $QA_IMAGE $PROD_TAG
-
-          echo "Tagging as: $PROD_LATEST"
-          docker tag $QA_IMAGE $PROD_LATEST
-
-          echo "Pushing production tags..."
-          docker push $PROD_TAG
-          docker push $PROD_LATEST
-
-          echo "✅ Successfully retagged QA image for production"
-
-  deploy:
-    name: Deploy to Production Server
-    needs: retag-image
+  verify:
+    name: Verify api.prod.cotato.kr
+    needs: publish
+    if: needs.publish.outputs.build_id != ''
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          ref: develop
-
-      - name: Copy deployment files to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USERNAME }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: ${{ secrets.SERVER_PORT || 22 }}
-          source: "deployment/production/*,deployment/nginx/*"
-          target: "~/deployment"
-          strip_components: 1
-          rm: false
-
-      - name: Deploy with Blue-Green strategy
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USERNAME }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: ${{ secrets.SERVER_PORT || 22 }}
-          script: |
-            cd ~/deployment/production
-
-            # 환경변수 설정
-            export DOCKER_IMAGE_NAME=${{ secrets.DOCKER_USERNAME }}/${{ env.DOCKER_IMAGE_NAME }}
-            export DOCKER_IMAGE_TAG=${{ needs.retag-image.outputs.tag }}
-            export DB_URL=${{ secrets.PROD_DB_URL }}
-            export DB_USERNAME=${{ secrets.PROD_DB_USERNAME }}
-            export DB_PASSWORD=${{ secrets.PROD_DB_PASSWORD }}
-            export JWT_SECRET=${{ secrets.PROD_JWT_SECRET }}
-            export MAIL_HOST=${{ secrets.PROD_MAIL_HOST }}
-            export MAIL_PORT=${{ secrets.PROD_MAIL_PORT }}
-            export MAIL_USERNAME=${{ secrets.PROD_MAIL_USERNAME }}
-            export MAIL_PASSWORD=${{ secrets.PROD_MAIL_PASSWORD }}
-            export AWS_ACCESS_KEY=${{ secrets.PROD_AWS_ACCESS_KEY }}
-            export AWS_SECRET_KEY=${{ secrets.PROD_AWS_SECRET_KEY }}
-            export AWS_REGION=${{ secrets.PROD_AWS_REGION }}
-            export AWS_S3_BUCKET=${{ secrets.PROD_AWS_S3_BUCKET }}
-            export AES_SECRET_KEY=${{ secrets.PROD_AES_SECRET_KEY }}
-            export AES_SECRET_SALT=${{ secrets.PROD_AES_SECRET_SALT }}
-            export RECRUIT_DB_URL=${{ secrets.PROD_RECRUIT_DB_URL }}
-            export RECRUIT_DB_USERNAME=${{ secrets.PROD_RECRUIT_DB_USERNAME }}
-            export RECRUIT_DB_PASSWORD=${{ secrets.PROD_RECRUIT_DB_PASSWORD }}
-
-            # 환경변수 .env 파일로 저장
-            cat > .env << EOF
-            DOCKER_IMAGE_NAME=$DOCKER_IMAGE_NAME
-            DOCKER_IMAGE_TAG=$DOCKER_IMAGE_TAG
-            DB_URL=$DB_URL
-            DB_USERNAME=$DB_USERNAME
-            DB_PASSWORD=$DB_PASSWORD
-            JWT_SECRET=$JWT_SECRET
-            MAIL_HOST=$MAIL_HOST
-            MAIL_PORT=$MAIL_PORT
-            MAIL_USERNAME=$MAIL_USERNAME
-            MAIL_PASSWORD=$MAIL_PASSWORD
-            AWS_ACCESS_KEY=$AWS_ACCESS_KEY
-            AWS_SECRET_KEY=$AWS_SECRET_KEY
-            AWS_REGION=$AWS_REGION
-            AWS_S3_BUCKET=$AWS_S3_BUCKET
-            AES_SECRET_KEY=$AES_SECRET_KEY
-            AES_SECRET_SALT=$AES_SECRET_SALT
-            RECRUIT_DB_URL=$RECRUIT_DB_URL
-            RECRUIT_DB_USERNAME=$RECRUIT_DB_USERNAME
-            RECRUIT_DB_PASSWORD=$RECRUIT_DB_PASSWORD
-            EOF
-
-            # Docker 로그인
-            echo ${{ secrets.DOCKER_PASSWORD }} | docker login -u ${{ secrets.DOCKER_USERNAME }} --password-stdin
-
-            # 배포 실행
-            chmod +x ./deploy.sh
-            ./deploy.sh
-
-      - name: Notify deployment success
-        if: success()
+      # 커밋이 아니라 빌드 번호를 비교한다. 같은 커밋을 다시 빌드했을 때 이전 빌드를 성공으로 보지 않기 위해서다.
+      - name: Wait until the API serves this build
+        env:
+          BUILD_ID: ${{ needs.publish.outputs.build_id }}
         run: |
-          echo "=========================================="
-          echo "Production Deployment Succeeded"
-          echo "Tag: ${{ needs.retag-image.outputs.tag }}"
-          echo "=========================================="
-
-      - name: Notify deployment failure
-        if: failure()
-        run: |
-          echo "=========================================="
-          echo "[ERROR] Production Deployment Failed"
-          echo "=========================================="
+          for _ in $(seq 40); do
+            if curl -fsS --max-time 10 https://api.prod.cotato.kr/actuator/info | grep -qF "\"$BUILD_ID\""; then
+              echo "배포 확인: api.prod.cotato.kr이 $BUILD_ID 로 실행 중이다." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "배포 미확인: 10분 안에 api.prod.cotato.kr에서 $BUILD_ID 를 찾지 못했다. 이미지는 게시되어 있어 서버가 나중에 배포할 수도 있다. 서버에서 journalctl -u cotato-homepage-api-auto-deploy 를 확인한다." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
