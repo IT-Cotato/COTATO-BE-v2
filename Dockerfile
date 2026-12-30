@@ -15,6 +15,9 @@ ARG JAR_FILE=build/libs/*.jar
 # 호스트의 JAR 파일을 컨테이너로 복사
 COPY ${JAR_FILE} app.jar
 
+# 기존 운영 컨테이너가 유지하는 절대 경로도 동일한 JAR을 가리키게 한다.
+RUN ln -s /app/app.jar /app.jar
+
 # 애플리케이션 포트 노출
 EXPOSE 8080
 
