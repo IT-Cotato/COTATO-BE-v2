@@ -12,6 +12,14 @@ test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.imag
 build_id=$(docker image inspect -f '{{index .Config.Labels "cotato.homepage.build-id"}}' "$image")
 test -n "$build_id"
 
+# 자동 배포는 기존 컨테이너의 시작 명령을 유지하므로 기본 실행 경로 외에 운영 경로도 검증한다.
+docker run --rm --network none --read-only --workdir / --entrypoint sh "$image" -ec '
+  test -x /__cacert_entrypoint.sh
+  command -v java >/dev/null
+  test -r /app.jar
+  test /app.jar -ef /app/app.jar
+'
+
 docker network create "$name" >/dev/null
 docker run -d --name "$name-redis" --network "$name" redis:7-alpine >/dev/null
 docker run -d --name "$name-mysql" --network "$name" \
