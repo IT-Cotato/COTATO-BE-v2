@@ -1,6 +1,6 @@
 # GCP 홈페이지 API 배포
 
-`api.prod.cotato.kr`은 GCP 서버의 컨테이너로 운영합니다. 자동 배포를 설치하면 `main`에 머지한 버전이 서버에 반영됩니다. 자동 배포도 아래의 수동 배포 도구를 그대로 호출하므로 기존 환경값·시간대 정책과 실패 복구가 똑같이 적용됩니다.
+`api.prod.cotato.kr`은 GCP 서버의 컨테이너로 운영합니다. 자동 배포는 `main`에 머지한 이미지의 실제 빌드 번호를 확인합니다. 전용 경로에 설치한 `homepage_api_deploy.py`가 수동 배포와 같은 환경값·시간대 정책과 실패 복구 절차를 사용합니다.
 
 ## 자동 배포
 
@@ -28,9 +28,10 @@ main 머지 → 테스트 → 이미지 빌드·실행 확인 → GHCR의 produc
 command -v cotato-homepage-api-deploy
 ```
 
-2. 이 저장소를 받은 폴더에서 자동 배포를 설치합니다. 이미지가 게시되고 공개되기 전까지는 1분마다 받기 실패 기록만 남고 API는 그대로입니다.
+2. 이 저장소를 받은 폴더에서 자동 배포를 설치합니다. 자동 배포 전용 실행 파일을 먼저 설치합니다. 기존 수동 배포 명령은 그대로 유지합니다. 이미지가 게시되고 공개되기 전까지는 1분마다 받기 실패 기록만 남고 API는 그대로입니다.
 
 ```bash
+sudo install -m 755 deployment/gcp/homepage_api_deploy.py /usr/local/libexec/cotato-homepage-api-image-deploy.py
 sudo install -m 755 deployment/gcp/auto_deploy.py /usr/local/libexec/cotato-homepage-api-auto-deploy.py
 sudo install -m 644 deployment/gcp/systemd/cotato-homepage-api-auto-deploy.* /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -40,6 +41,11 @@ sudo systemctl enable --now cotato-homepage-api-auto-deploy.timer
 3. `main`에 머지해 이미지가 처음 올라간 뒤, GitHub 조직의 Packages → `cotato-homepage-backend` → Package settings에서 공개(Public)로 바꿉니다. 저장소가 이미 공개이고 이미지에 비밀값은 없습니다.
 
 이 폴더의 스크립트를 고쳐도 서버에는 자동으로 반영되지 않습니다. 고친 뒤 2번을 다시 실행합니다.
+
+자동 배포의 `--automatic` 모드에서는 이전 호스트의 읽기 전용 `/app.jar` 파일 연결만 새 후보에서 제외합니다.
+원본 파일과 이전 컨테이너는 보존합니다. 앱 경로에 예상과 다른 마운트가 있으면 교체 전에 중단합니다.
+기동 후 상태와 `/actuator/info`의 빌드 번호까지 확인합니다. 불일치 시 기존 컨테이너를 복구합니다.
+서버에서 `--rollback`을 실행할 때 대상 백업이 기존 JAR을 사용했다면 그 파일 연결도 복원합니다.
 
 ### 첫 자동 배포 전후 확인
 

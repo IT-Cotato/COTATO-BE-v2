@@ -54,5 +54,8 @@ if ! curl -fsS --retry 90 --retry-delay 1 --retry-all-errors --max-time 10 -o /d
   exit 1
 fi
 info=$(curl -fsS --max-time 10 "$base/actuator/info")
-grep -qF "\"$build_id\"" <<<"$info" || { echo "실행 중인 앱의 빌드 번호가 다르다: $info" >&2; exit 1; }
+# VM이 확인할 필드와 같은 위치에 실제 빌드 번호가 있어야 게시한다.
+python3 -c 'import json, sys
+if json.load(sys.stdin).get("build", {}).get("id") != sys.argv[1]:
+    sys.exit("실행 중인 앱의 빌드 번호가 다르다.")' "$build_id" <<<"$info"
 echo "확인 완료: $build_id"

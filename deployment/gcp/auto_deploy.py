@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 IMAGE = 'ghcr.io/it-cotato/cotato-homepage-backend:production'
-DEPLOY = '/usr/local/sbin/cotato-homepage-api-deploy'
+DEPLOY = '/usr/local/libexec/cotato-homepage-api-image-deploy.py'
 API_PORT = '13702'
 STATE = Path('/var/lib/cotato/homepage-api-auto-deploy')
 # Shared with the frontend automation: each deploy tool rolls back if another container changes meanwhile.
@@ -69,7 +69,8 @@ def check_startup(current, image_id):
 
 
 def run_deploy(image_id, release, mode):
-    return subprocess.run([DEPLOY, '--image', image_id, '--release', release, mode], timeout=600).returncode == 0
+    return subprocess.run([DEPLOY, '--automatic', '--image', image_id, '--release', release, mode],
+                          timeout=600).returncode == 0
 
 
 def clean_up(current):

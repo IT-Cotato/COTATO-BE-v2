@@ -20,6 +20,8 @@ ZONE = 'Asia/Seoul'
 ZONE_OPTION = '-Duser.timezone=' + ZONE
 API_PORT = '13702'
 HEALTH = 'http://127.0.0.1:13702/actuator/health'
+INFO = 'http://127.0.0.1:13702/actuator/info'
+JAR_PATHS = {'/app.jar', '/app/app.jar', '/app', '/'}
 JVM_ENVIRONMENTS = ('JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_OPTS', '_JAVA_OPTIONS')
 ATTEMPT_LABEL = 'cotato.homepage.deployment-attempt'
 
@@ -105,6 +107,58 @@ def build_body(current, image, release):
         networks[name] = network
     return {**config, 'HostConfig': copy.deepcopy(current['HostConfig']),
             'NetworkingConfig': {'EndpointsConfig': networks}}
+
+
+def legacy_jar(container):
+    """Only the old read-only file bind can be migrated. Never discard an unknown mount."""
+    mounts = [m for m in container.get('Mounts', []) if m['Destination'] in JAR_PATHS]
+    if not mounts:
+        return None
+    mount = mounts[0]
+    if (len(mounts) != 1 or mount['Destination'] != '/app.jar' or mount['Type'] != 'bind'
+            or mount.get('RW') is not False):
+        raise ValueError('Unexpected mount at the application path.')
+    bind = mount['Source'] + ':/app.jar:ro'
+    if (container['HostConfig'].get('Binds') or []).count(bind) != 1:
+        raise ValueError('Cannot identify the legacy JAR bind.')
+    return bind
+
+
+def prepare_automatic(body, old, image, release, containers):
+    """Keep the old container intact. Only a VM rollback may need the backup's file binding."""
+    binds = list(body['HostConfig'].get('Binds') or [])
+    previous = legacy_jar(old)
+    if previous:
+        binds.remove(previous)
+    restore = None
+    if release.startswith('rollback-'):
+        backups = [c for c in containers if c['Name'].startswith(old['Name'] + '-backup-')
+                   and c['Image'] == image['Id'] and c['State'].get('Status') == 'exited']
+        restore = legacy_jar(max(backups, key=lambda c: c['State']['FinishedAt']))
+    if restore:
+        binds.append(restore)
+    body['HostConfig']['Binds'] = binds or None
+    if restore:
+        return None
+    labels = image['Config'].get('Labels') or {}
+    revision = labels.get('org.opencontainers.image.revision', '')
+    build = labels.get('cotato.homepage.build-id', '')
+    if (labels.get('cotato.homepage.build') != 'github-actions-api'
+            or not re.fullmatch('[0-9a-f]{40}', revision)
+            or not re.fullmatch(revision + '-[0-9]+-[0-9]+', build)):
+        raise ValueError('Expected a versioned homepage API image.')
+    # Docker retains explicit container labels across replacements.
+    for key in ('org.opencontainers.image.revision', 'cotato.homepage.build-id', 'cotato.homepage.build'):
+        body['Labels'][key] = labels[key]
+    return build
+
+
+def verify_build(expected):
+    """A healthy API can still be serving the previous host JAR."""
+    with urlopen(INFO, timeout=5) as response:
+        if response.status != 200 or json.load(response).get('build', {}).get('id') != expected:
+            raise RuntimeError('The running API build does not match the image.')
+    emit('api-build-verified')
 
 
 def validate_candidate(candidate, body, image_id):
@@ -205,6 +259,7 @@ def run(args):
     old = targets[0]
     others = {value['Id']: fingerprint(value) for value in containers if value['Id'] != old['Id']}
     body = build_body(old, image, args.release)
+    expected = prepare_automatic(body, old, image, args.release, containers) if args.automatic else None
     emit('timezone-preflight-passed', mode=args.mode, timezone=ZONE, existingRuntimePreserved=True)
     if args.mode == 'check':
         return
@@ -219,7 +274,10 @@ def run(args):
     committed = False
     try:
         candidate = docker('POST', '/containers/create?name=' + temporary, body)['Id']
-        validate_candidate(inspect(candidate), body, image['Id'])
+        created = inspect(candidate)
+        validate_candidate(created, body, image['Id'])
+        if expected and legacy_jar(created):
+            raise ValueError('A mount hides the packaged JAR.')
         emit('candidate-timezone-verified', candidateStarted=False, timezone=ZONE)
         if args.mode == 'verify-candidate':
             return
@@ -232,6 +290,8 @@ def run(args):
         docker('POST', '/containers/' + candidate + '/start')
         if not wait_for_health(candidate, 120):
             raise RuntimeError('API health verification failed.')
+        if expected:
+            verify_build(expected)
         validate_candidate(inspect(candidate), body, image['Id'])
         if any(fingerprint(inspect(identifier)) != value for identifier, value in others.items()):
             raise RuntimeError('An unrelated container changed during the API deployment.')
@@ -261,6 +321,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--automatic', action='store_true', help='Verify the published build and migrate the old JAR bind.')
     parser.add_argument('--image', required=True, help='Already loaded immutable sha256 image ID.')
     parser.add_argument('--release', required=True)
     modes = parser.add_mutually_exclusive_group()

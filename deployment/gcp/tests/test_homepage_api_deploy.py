@@ -1,5 +1,6 @@
 """Verify timezone policy and replacement boundaries with synthetic Docker state only."""
 import copy
+from io import BytesIO
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,7 +162,7 @@ class DeploymentBoundaryTests(unittest.TestCase):
         self.events = []
         self.fault = lambda path: False
         self.faults = 0
-        self.args = SimpleNamespace(image=self.image['Id'], release='fixture-after', mode='check')
+        self.args = SimpleNamespace(image=self.image['Id'], release='fixture-after', mode='check', automatic=False)
         for name, value in [('docker', self.docker), ('healthy', lambda: True),
                             ('wait_for_health', lambda *args: True),
                             ('emit', lambda stage, **values: self.events.append(stage))]:
@@ -210,6 +211,89 @@ class DeploymentBoundaryTests(unittest.TestCase):
         self.assertEqual(old['Config']['Env'], self.old['Config']['Env'])
         self.assertEqual(old['HostConfig'], self.old['HostConfig'])
         self.assertNotIn('candidate', self.values)
+
+    def legacy_fixture(self):
+        self.args.automatic = True
+        self.image['Config']['Labels'] = {
+            'cotato.homepage.build': 'github-actions-api',
+            'org.opencontainers.image.revision': 'a' * 40,
+            'cotato.homepage.build-id': 'a' * 40 + '-12-1',
+        }
+        self.old['Config']['Cmd'] = ['java', '-jar', '/app.jar']
+        self.old['HostConfig']['Binds'].append('/fixture/old.jar:/app.jar:ro')
+        self.old['Mounts'] = [{'Type': 'bind', 'Source': '/fixture/old.jar', 'Destination': '/app.jar', 'RW': False}]
+        self.values['old'] = copy.deepcopy(self.old)
+
+    def test_automatic_removes_only_legacy_file_and_checks_actual_build(self):
+        self.legacy_fixture()
+        self.args.mode = 'apply'
+        with patch.object(deployment, 'verify_build') as verify:
+            deployment.run(self.args)
+        verify.assert_called_once_with('a' * 40 + '-12-1')
+        self.assertEqual(self.values['candidate']['HostConfig']['Binds'], ['/fixture/config:/config:ro'])
+        self.assertEqual(self.values['old']['HostConfig']['Binds'], self.old['HostConfig']['Binds'])
+
+    def test_legacy_only_bind_is_removed_without_mutating_live_api(self):
+        self.legacy_fixture()
+        self.old['HostConfig']['Binds'].pop(0)
+        body = deployment.build_body(self.old, self.image, 'main')
+        deployment.prepare_automatic(body, self.old, self.image, 'main', [])
+        self.assertIsNone(body['HostConfig']['Binds'])
+        self.assertEqual(self.old['HostConfig']['Binds'], ['/fixture/old.jar:/app.jar:ro'])
+
+    def test_manual_replacement_keeps_existing_jar(self):
+        self.legacy_fixture()
+        self.args.automatic = False
+        self.args.mode = 'apply'
+        with patch.object(deployment, 'verify_build') as verify:
+            deployment.run(self.args)
+        verify.assert_not_called()
+        self.assertEqual(self.values['candidate']['HostConfig']['Binds'], self.old['HostConfig']['Binds'])
+
+    def test_unknown_mount_is_refused_before_stop(self):
+        self.legacy_fixture()
+        self.args.mode = 'apply'
+        for change in [{'RW': True}, {'Destination': '/app'}, {'Type': 'volume'}, {'Source': '/elsewhere'}]:
+            self.values['old'] = copy.deepcopy(self.old)
+            self.values['old']['Mounts'][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                deployment.run(self.args)
+        self.assertTrue(all(method == 'GET' for method, path in self.calls))
+
+    def test_missing_build_label_refuses_preflight(self):
+        self.legacy_fixture()
+        del self.image['Config']['Labels']['cotato.homepage.build-id']
+        with self.assertRaises(ValueError):
+            deployment.run(self.args)
+        self.assertTrue(all(method == 'GET' for method, path in self.calls))
+
+    def test_health_success_but_wrong_build_restores_old_jar(self):
+        self.legacy_fixture()
+        self.args.mode = 'apply'
+        res = BytesIO(b'{"build":{"id":"stale"}}')
+        res.status = 200
+        with patch.object(deployment, 'urlopen', return_value=res), self.assertRaises(RuntimeError):
+            deployment.run(self.args)
+        self.assert_old_restored()
+        self.assertIn('previous-api-restored', self.events)
+
+    def test_exact_build_is_accepted(self):
+        res = BytesIO(b'{"build":{"id":"current"}}')
+        res.status = 200
+        with patch.object(deployment, 'urlopen', return_value=res):
+            deployment.verify_build('current')
+        self.assertIn('api-build-verified', self.events)
+
+    def test_rollback_recovers_file_of_the_selected_backup(self):
+        self.legacy_fixture()
+        backup = copy.deepcopy(self.old)
+        backup['Name'] += '-backup-1'
+        backup['State'] = {'Status': 'exited', 'FinishedAt': '2026-12-01'}
+        backup['Image'] = self.image['Id']
+        active = fixture()
+        body = deployment.build_body(active, self.image, 'rollback-test')
+        self.assertIsNone(deployment.prepare_automatic(body, active, self.image, 'rollback-test', [backup]))
+        self.assertEqual(body['HostConfig']['Binds'], backup['HostConfig']['Binds'])
 
     def test_default_check_only_reads_docker(self):
         deployment.run(self.args)
