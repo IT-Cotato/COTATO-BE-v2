@@ -1,5 +1,7 @@
 package org.cotato.homepage.api.homepageimage.controller;
 
+import java.util.List;
+
 import org.cotato.homepage.domain.homepageimage.model.HomepageImageCrop;
 import org.cotato.homepage.domain.homepageimage.model.HomepageImageSlot;
 import org.cotato.homepage.domain.homepageimage.service.HomepageImageAuthorization;
@@ -34,7 +36,8 @@ public class AdminHomepageImageController {
 
 	@PostMapping("/upload-url")
 	public HomepageImageStorage.Upload upload(@RequestBody @Valid UploadRequest request) {
-		return service.createUpload(HomepageImageSlot.parse(request.slot()), request.contentType(), request.size());
+		return service.createUpload(HomepageImageSlot.parse(request.slot()), request.contentType(), request.size(),
+			request.widths());
 	}
 
 	@PutMapping("/{slot}")
@@ -56,8 +59,9 @@ public class AdminHomepageImageController {
 		String displaySchedule, Long expectedRevision) {
 	}
 
-	/** 업로드 전 파일 크기·형식을 알려 불필요한 서명 URL 발급을 막는다. */
-	public record UploadRequest(@NotBlank String slot, @NotBlank String contentType, long size) {
+	/** 업로드 전 파일 크기·형식을 알려 불필요한 서명 URL 발급을 막는다. widths가 없으면 원본만 올린다. */
+	public record UploadRequest(@NotBlank String slot, @NotBlank String contentType, long size,
+		List<@NotNull Integer> widths) {
 	}
 
 	/** 객체 키와 기기별 크롭을 한 요청으로 저장해 사진과 위치가 엇갈리지 않게 한다. */

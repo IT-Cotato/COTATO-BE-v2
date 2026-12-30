@@ -45,7 +45,11 @@ public class GcsImageStorage {
 	}
 
 	public PresignedUrlResponse generatePresignedUrl(String fileName, String contentType, String folderName) {
-		String objectKey = folderName + "/" + UUID.randomUUID() + "." + extractExtension(fileName);
+		return presign(folderName + "/" + UUID.randomUUID() + "." + extractExtension(fileName), contentType);
+	}
+
+	/** 이미 정해진 객체 키의 업로드 주소를 만든다. */
+	public PresignedUrlResponse presign(String objectKey, String contentType) {
 		BlobInfo blobInfo = BlobInfo.newBuilder(BlobId.of(bucket, objectKey))
 			.setContentType(contentType)
 			.build();
