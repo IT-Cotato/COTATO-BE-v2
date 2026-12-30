@@ -21,6 +21,14 @@ EXPOSE 8080
 # 컨테이너 시간대와 JVM 기본 시간대를 같은 한국 기준으로 유지한다.
 ENV TZ=Asia/Seoul
 
+# 자동 배포가 커밋과 빌드를 구분하고, 자기가 만든 이미지만 정리할 때 쓴다.
+ARG REVISION=local
+ARG BUILD_ID=local
+LABEL org.opencontainers.image.source="https://github.com/IT-Cotato/COTATO-BE-v2" \
+      org.opencontainers.image.revision="$REVISION" \
+      cotato.homepage.build="github-actions-api" \
+      cotato.homepage.build-id="$BUILD_ID"
+
 # 컨테이너 실행 시 Java 애플리케이션 시작
 ENTRYPOINT ["java", \
     "-Djava.security.egd=file:/dev/./urandom", \

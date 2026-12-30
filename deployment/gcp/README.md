@@ -1,6 +1,59 @@
-# GCP 홈페이지 API 시간대 유지
+# GCP 홈페이지 API 배포
 
-출석 시간 비교에 사용하는 백엔드의 기본 시간대를 `Asia/Seoul`로 유지하는 수동 배포 진입점입니다. 프론트 자동 갱신·인증·출석·점수 계산 코드는 변경하지 않습니다. 기존 SSH·Compose 워크플로우와 별도로 사용하는 GCP 경로이며 자동 배포를 추가하지 않습니다.
+`api.prod.cotato.kr`은 GCP 서버의 컨테이너로 운영합니다. 자동 배포를 설치하면 `main`에 머지한 버전이 서버에 반영됩니다. 자동 배포도 아래의 수동 배포 도구를 그대로 호출하므로 기존 환경값·시간대 정책과 실패 복구가 똑같이 적용됩니다.
+
+## 자동 배포
+
+```text
+main 머지 → 테스트 → 이미지 빌드·실행 확인 → GHCR의 production 태그 갱신
+                                                  ↑ 1분마다 확인
+                                      서버 타이머 → 컨테이너 교체 → 실패하면 이전 버전 복구
+```
+
+- GitHub은 서버에 접속하지 않으며 서버 접속 키나 DB 비밀번호를 쓰지 않습니다. 환경값은 지금 실행 중인 컨테이너에서 이어받습니다.
+- **DB 변경은 자동으로 적용하지 않습니다.** `src/main/resources/db/manual`에 새 SQL이 있으면 `main`에 머지하기 전에 운영 DB에 먼저 적용합니다.
+- **새 환경변수도 자동으로 추가되지 않습니다.** 필수 환경변수를 추가한 버전은 머지하기 전에 그 값을 넣은 컨테이너로 바꿔 두어야 합니다. 없으면 앱이 뜨지 않아 이전 버전으로 복구됩니다.
+- 배포할 때마다 앱이 켜지는 동안 API가 끊깁니다. 로컬 시험에서는 약 14초였고 서버에서는 더 길 수 있습니다. 새 버전이 뜨지 않으면 이전 버전으로 돌아갈 때까지 2분 이상 끊기므로, 올리기 전에 GitHub Actions에서 `smoke-test.sh`로 먼저 띄워 봅니다.
+- 실패한 이미지는 다시 시도하지 않습니다. 사전 검사에서 거부된 경우는 API를 건드리지 않고 1분 뒤 다시 시도합니다.
+- 프론트 자동 배포와 같은 잠금을 써서 두 배포가 동시에 진행되지 않습니다.
+- 자동 배포가 만든 이전 버전은 1개만 남깁니다. 수동으로 배포한 것은 지우지 않습니다.
+- 마지막 `Verify api.prod.cotato.kr` 작업이 `/actuator/info`의 빌드 번호를 10분 동안 확인합니다. 빨간색은 실패 확정이 아니라 **배포 미확인**입니다. 이미지는 이미 게시되어 있으므로 나중에 배포될 수 있습니다. `journalctl`로 상태를 확인하고, 배포되면 안 되는 버전이면 타이머를 멈추거나 이전 버전으로 되돌립니다.
+- 배포 관련 파일을 바꾼 PR에서는 `Production Deploy Check`가 이미지 빌드, 실행 확인, 단위 테스트를 미리 실행합니다. 이미지를 게시하지 않습니다.
+
+### 처음 한 번만 하는 설정
+
+1. 서버에 수동 배포 도구가 설치돼 있는지 확인합니다. 없으면 아래 "설치·사용"을 먼저 합니다.
+
+```bash
+command -v cotato-homepage-api-deploy
+```
+
+2. 이 저장소를 받은 폴더에서 자동 배포를 설치합니다. 이미지가 게시되고 공개되기 전까지는 1분마다 받기 실패 기록만 남고 API는 그대로입니다.
+
+```bash
+sudo install -m 755 deployment/gcp/auto_deploy.py /usr/local/libexec/cotato-homepage-api-auto-deploy.py
+sudo install -m 644 deployment/gcp/systemd/cotato-homepage-api-auto-deploy.* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cotato-homepage-api-auto-deploy.timer
+```
+
+3. `main`에 머지해 이미지가 처음 올라간 뒤, GitHub 조직의 Packages → `cotato-homepage-backend` → Package settings에서 공개(Public)로 바꿉니다. 저장소가 이미 공개이고 이미지에 비밀값은 없습니다.
+
+이 폴더의 스크립트를 고쳐도 서버에는 자동으로 반영되지 않습니다. 고친 뒤 2번을 다시 실행합니다.
+
+### 운영
+
+| 할 일 | 방법 |
+|---|---|
+| 배포 기록 보기 | `journalctl -u cotato-homepage-api-auto-deploy --since today` |
+| 이전 버전으로 복귀 | GitHub Actions의 `Deploy to Production`을 직접 실행하고 되돌릴 커밋 40자리를 입력합니다. DB 변경은 되돌아가지 않습니다. |
+| 자동 배포 멈추기 | `sudo systemctl disable --now cotato-homepage-api-auto-deploy.timer` |
+| 수동으로 배포하기 | 타이머를 먼저 멈춥니다. 켜 두면 1분 안에 `production` 버전으로 다시 바뀝니다. |
+| 실패한 버전 재시도 | 원인을 고친 뒤 `/var/lib/cotato/homepage-api-auto-deploy/failed-image`를 삭제합니다. |
+
+# 수동 배포 도구
+
+출석 시간 비교에 사용하는 백엔드의 기본 시간대를 `Asia/Seoul`로 유지하면서 API를 교체하는 도구입니다.
 
 ## 설정과 경계
 

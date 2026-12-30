@@ -99,5 +99,5 @@ jobs:
           echo "=========================================="
           echo "Release Branch: ${{ steps.version.outputs.branch_name }}"
           echo "Version: ${{ steps.version.outputs.version }}"
-          echo "QA deployment is manual. Run Deploy to QA Server with ref: ${{ steps.version.outputs.branch_name }}"
+          echo "Merging this branch into main deploys it to production."
           echo "=========================================="
