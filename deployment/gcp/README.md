@@ -41,12 +41,34 @@ sudo systemctl enable --now cotato-homepage-api-auto-deploy.timer
 
 이 폴더의 스크립트를 고쳐도 서버에는 자동으로 반영되지 않습니다. 고친 뒤 2번을 다시 실행합니다.
 
+### 첫 자동 배포 전후 확인
+
+`main`에 처음 머지하기 전에 지금 버전을 기록해 둡니다. 배포 후 같은 명령으로 이미지와 시작 시각이 바뀌었는지 비교합니다.
+
+```bash
+sudo docker inspect -f '{{.Name}} {{.Image}} {{.State.StartedAt}}' $(sudo docker ps -q --filter publish=13702)
+```
+
+### 배포 후 문제를 발견했을 때
+
+앱이 뜨지 않으면 자동으로 복구되지만, 정상으로 뜬 뒤 발견한 기능 오류는 직접 되돌려야 합니다. 서버에서 다음 명령을 실행합니다.
+
+```bash
+sudo python3 /usr/local/libexec/cotato-homepage-api-auto-deploy.py --rollback
+```
+
+- 서버에 백업으로 남은 직전 API 이미지로 교체합니다. 첫 자동 배포 전에 수동으로 배포한 버전도 포함됩니다.
+- 문제 버전을 기록해 두므로 타이머를 끄지 않아도 다시 배포되지 않습니다. 고친 버전을 `main`에 머지하면 자동 배포가 이어집니다.
+- 되돌리는 동안에도 API가 잠깐 끊깁니다. **DB와 저장된 데이터는 되돌아가지 않습니다.**
+- 그 전에는 중지된 `-backup-` 컨테이너와 이미지를 지우지 않습니다. 지우면 돌아갈 버전이 없습니다.
+
 ### 운영
 
 | 할 일 | 방법 |
 |---|---|
 | 배포 기록 보기 | `journalctl -u cotato-homepage-api-auto-deploy --since today` |
-| 이전 버전으로 복귀 | GitHub Actions의 `Deploy to Production`을 직접 실행하고 되돌릴 커밋 40자리를 입력합니다. DB 변경은 되돌아가지 않습니다. |
+| 직전 버전으로 바로 복귀 | 아래 "배포 후 문제를 발견했을 때"를 따릅니다. 첫 자동 배포에서도 쓸 수 있습니다. |
+| 특정 버전으로 복귀 | GitHub Actions의 `Deploy to Production`을 직접 실행하고 되돌릴 커밋 40자리를 입력합니다. 자동 배포로 만든 이미지가 있는 커밋만 가능합니다. DB 변경은 되돌아가지 않습니다. |
 | 자동 배포 멈추기 | `sudo systemctl disable --now cotato-homepage-api-auto-deploy.timer` |
 | 수동으로 배포하기 | 타이머를 먼저 멈춥니다. 켜 두면 1분 안에 `production` 버전으로 다시 바뀝니다. |
 | 실패한 버전 재시도 | 원인을 고친 뒤 `/var/lib/cotato/homepage-api-auto-deploy/failed-image`를 삭제합니다. |

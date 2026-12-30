@@ -105,5 +105,38 @@ class CleanUpTests(unittest.TestCase):
         self.assertEqual(removed, ['old', 'i1'])
 
 
+class RollbackTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='homepage-api-rollback-')
+        self.addCleanup(temporary.cleanup)
+        self.state = Path(temporary.name)
+        self.current = {'Name': '/homepage-api', 'Image': NEW}
+        self.deployed = []
+
+    def rollback(self, containers):
+        values = {str(i): {'Name': name, 'Image': image, 'State': {'FinishedAt': '2026-12-' + day}}
+                  for i, (name, image, day) in enumerate(containers)}
+        with patch.multiple(auto, STATE=self.state, log=lambda message: None, running_api=lambda: self.current,
+                            docker=lambda *args: '\n'.join(values),
+                            inspect_one=lambda kind, name: IMAGE if kind == 'image' else values[name],
+                            run_deploy=lambda image, release, mode: self.deployed.append((image, mode)) or True):
+            auto.rollback()
+
+    def test_previous_version_returns_and_published_image_is_blocked(self):
+        """직전 API로 돌아가고, 타이머가 문제 버전을 다시 배포하지 않게 기록한다."""
+        previous, older = 'sha256:' + 'd' * 64, 'sha256:' + 'e' * 64
+        self.rollback([('/homepage-api-backup-1', older, '01'), ('/homepage-api-backup-2', previous, '02'),
+                       ('/homepage-frontend-backup-3', 'sha256:' + 'f' * 64, '03')])
+        self.assertEqual(self.deployed, [(previous, '--apply')])
+        self.assertEqual((self.state / 'failed-image').read_text().strip(), NEW)
+
+    def test_second_rollback_does_not_return_to_the_bad_version(self):
+        """되돌린 뒤 다시 실행해도 문제 버전으로 돌아가지 않는다."""
+        self.current['Image'] = 'sha256:' + 'd' * 64
+        with self.assertRaises(RuntimeError):
+            self.rollback([('/homepage-api-backup-1', NEW, '03'), ('/homepage-api-backup-2', self.current['Image'], '02')])
+        self.assertEqual(self.deployed, [])
+
+
 if __name__ == '__main__':
     unittest.main()

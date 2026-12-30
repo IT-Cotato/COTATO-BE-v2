@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Deploy the published homepage API image when it changes. Run every minute by a systemd timer on the VM."""
+"""Deploy the published homepage API image when it changes. Run every minute by a systemd timer on the VM.
+
+Run by hand with --rollback to return to the previous version kept on this VM.
+"""
+import argparse
 import fcntl
 import json
 import os
@@ -118,14 +122,37 @@ def run():
     clean_up(running_api())
 
 
+def rollback():
+    """Return to the version that ran before, including the manual release replaced by the first automatic one."""
+    current = running_api()
+    published = inspect_one('image', IMAGE)['Id']
+    prefix = current['Name'].lstrip('/') + '-backup-'
+    ids = docker('ps', '--all', '--no-trunc', '--quiet', '--filter', 'status=exited').split()
+    backups = [c for c in (inspect_one('container', i) for i in ids)
+               if c['Name'].lstrip('/').startswith(prefix) and c['Image'] not in (current['Image'], published)]
+    if not backups:
+        raise RuntimeError('No earlier version is kept on this VM.')
+    target = max(backups, key=lambda c: c['State']['FinishedAt'])
+    log('Rolling back to ' + target['Name'].lstrip('/') + ' ' + target['Image'])
+    # The timer skips this published image from now on and resumes with the next release.
+    STATE.mkdir(parents=True, exist_ok=True)
+    (STATE / 'failed-image').write_text(published + '\n')
+    if not run_deploy(target['Image'], 'rollback-' + target['Image'][7:19], '--apply'):
+        raise RuntimeError('Rollback failed. Check which version is running before trying again.')
+    log('Rolled back. The database is not changed.')
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rollback', action='store_true', help='Return to the previous version kept on this VM.')
+    action = rollback if parser.parse_args().rollback else run
     if os.geteuid() != 0:
         raise SystemExit('Run this with administrator privileges.')
     with open(LOCK, 'w') as lock:
         # Wait for a frontend run to finish; systemd bounds the total time.
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            run()
+            action()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             log(str(error))
             raise SystemExit(1)
