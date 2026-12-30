@@ -113,7 +113,7 @@ class HomepageImageLocalPersistenceTest {
 	@Test
 	void uploadTokenIsSingleUseAndSignatureChecked() throws Exception {
 		var storage = new LocalHomepageImageStorage(directory, "http://127.0.0.1:18110");
-		var upload = storage.createUpload(slot, "image/png");
+		var upload = storage.createUpload(slot, "image/png", null);
 		String token = upload.uploadUrl().substring(upload.uploadUrl().lastIndexOf('/') + 1);
 		byte[] png = Base64.getDecoder().decode(
 			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6l9sAAAAASUVORK5CYII=");
@@ -126,7 +126,7 @@ class HomepageImageLocalPersistenceTest {
 	@Test
 	void fakeImageNeverWritesAFile() throws Exception {
 		var storage = new LocalHomepageImageStorage(directory, "http://127.0.0.1:18110");
-		var upload = storage.createUpload(slot, "image/png");
+		var upload = storage.createUpload(slot, "image/png", null);
 		String token = upload.uploadUrl().substring(upload.uploadUrl().lastIndexOf('/') + 1);
 		assertThrows(HomepageImageException.class,
 			() -> storage.accept(token, "image/png", new ByteArrayInputStream("not an image".getBytes())));

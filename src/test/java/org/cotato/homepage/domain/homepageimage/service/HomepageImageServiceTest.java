@@ -91,7 +91,7 @@ class HomepageImageServiceTest {
 	void uploadAndSaveBothRejectForbiddenCallerBeforeStorage() {
 		doThrow(new HomepageImageException(403, "denied")).when(authorization).requireEditor();
 		assertEquals(403, assertThrows(HomepageImageException.class,
-			() -> service.createUpload(slot, "image/webp", 100)).status());
+			() -> service.createUpload(slot, "image/webp", 100, null)).status());
 		assertEquals(403, assertThrows(HomepageImageException.class,
 			() -> service.update(slot, key, crop, crop, null)).status());
 		verifyNoInteractions(storage, store);
@@ -100,19 +100,22 @@ class HomepageImageServiceTest {
 	@ParameterizedTest
 	@ValueSource(longs = {0, -1, 8388609})
 	void invalidSizesCannotObtainUploadAddress(long size) {
-		assertThrows(HomepageImageException.class, () -> service.createUpload(slot, "image/webp", size));
+		assertThrows(HomepageImageException.class, () -> service.createUpload(slot, "image/webp", size, null));
 		verifyNoInteractions(storage, store);
 	}
 
 	@Test
 	void svgCannotObtainUploadAddress() {
-		assertThrows(HomepageImageException.class, () -> service.createUpload(slot, "image/svg+xml", 100));
+		assertThrows(HomepageImageException.class, () -> service.createUpload(slot, "image/svg+xml", 100, null));
 		verifyNoInteractions(storage);
 	}
 
 	@ParameterizedTest
 	@ValueSource(strings = {"projects/private.webp", "../member/avatar.png",
-		"homepage/part_design/11111111-1111-4111-8111-111111111111.webp", "homepage/schedule_demoday/not-a-uuid.webp"})
+		"homepage/part_design/11111111-1111-4111-8111-111111111111.webp", "homepage/schedule_demoday/not-a-uuid.webp",
+		"homepage/schedule_demoday/11111111-1111-4111-8111-111111111111-w0384.webp",
+		"homepage/schedule_demoday/11111111-1111-4111-8111-111111111111-w640-384.webp",
+		"homepage/schedule_demoday/11111111-1111-4111-8111-111111111111-384.webp"})
 	void anotherDomainOrSlotCannotBeAttached(String wrongKey) {
 		assertThrows(HomepageImageException.class, () -> service.update(slot, wrongKey, crop, crop, null));
 		verifyNoInteractions(storage, store);
@@ -155,6 +158,35 @@ class HomepageImageServiceTest {
 		assertEquals(409, assertThrows(HomepageImageException.class,
 			() -> service.update(slot, key, crop, crop, 0L)).status());
 		verify(storage, never()).publicUrl(anyString());
+	}
+
+	@Test
+	void sizedPhotoIsSavedOnlyAfterEveryFileIsUploaded() {
+		String base = "homepage/schedule_demoday/11111111-1111-4111-8111-111111111111";
+		String sizedKey = base + "-w384-1080.webp";
+		var uploaded = new HomepageImageStorage.Metadata(128, "image/webp", true);
+		when(storage.metadata(sizedKey)).thenReturn(uploaded);
+		when(storage.metadata(base + "-384.webp")).thenReturn(uploaded);
+		when(storage.metadata(base + "-1080.webp")).thenThrow(HomepageImageException.invalid("missing"));
+		assertThrows(HomepageImageException.class, () -> service.update(slot, sizedKey, crop, crop, null));
+		verifyNoInteractions(store);
+
+		doReturn(uploaded).when(storage).metadata(base + "-1080.webp");
+		when(store.save(slot, sizedKey, crop, crop, null))
+			.thenReturn(new HomepageImageSettings(slot, sizedKey, crop, crop, 0));
+		assertEquals(sizedKey, service.update(slot, sizedKey, crop, crop, null).objectKey());
+	}
+
+	@Test
+	void uploadKeyListsItsWidthsAndRejectsUnorderedOrExcessiveOnes() {
+		var created = HomepageImageKey.create(slot, "webp", List.of(384, 1080));
+		assertTrue(created.original().endsWith("-w384-1080.webp"));
+		assertEquals(created, HomepageImageKey.parse(slot, created.original()));
+		assertEquals(List.of(), HomepageImageKey.parse(slot, key).widths());
+		for (List<Integer> widths : List.of(List.of(0), List.of(640, 384), List.of(384, 384), List.of(3841),
+			List.of(1, 2, 3, 4, 5, 6, 7, 8, 9))) {
+			assertThrows(HomepageImageException.class, () -> HomepageImageKey.create(slot, "webp", widths));
+		}
 	}
 
 	static Stream<Arguments> invalidCrops() {

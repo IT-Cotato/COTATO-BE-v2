@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.cotato.homepage.domain.homepageimage.model.HomepageImageException;
 import org.cotato.homepage.domain.homepageimage.model.HomepageImageSlot;
 import org.cotato.homepage.domain.homepageimage.service.HomepageImageFilePolicy;
+import org.cotato.homepage.domain.homepageimage.service.HomepageImageKey;
 import org.cotato.homepage.domain.homepageimage.service.HomepageImageService;
 import org.cotato.homepage.domain.homepageimage.service.HomepageImageStorage;
 
@@ -31,12 +33,18 @@ public class LocalHomepageImageStorage implements HomepageImageStorage {
 	}
 
 	@Override
-	public Upload createUpload(HomepageImageSlot slot, String type) {
+	public Upload createUpload(HomepageImageSlot slot, String type, List<Integer> widths) {
 		pending.entrySet().removeIf(entry -> entry.getValue().expiresAt().isBefore(Instant.now()));
-		String key = slot.prefix() + "/" + UUID.randomUUID() + "." + HomepageImageFilePolicy.extension(type);
+		HomepageImageKey key = HomepageImageKey.create(slot, HomepageImageFilePolicy.extension(type), widths);
+		List<SizedUpload> sized = key.widths().stream()
+			.map(width -> new SizedUpload(width, uploadUrl(key.sized(width), type))).toList();
+		return new Upload(key.original(), uploadUrl(key.original(), type), type, sized);
+	}
+
+	private String uploadUrl(String key, String type) {
 		String token = UUID.randomUUID().toString();
 		pending.put(token, new Pending(key, type, Instant.now().plusSeconds(900)));
-		return new Upload(key, baseUrl + "/v1/api/homepage-images/local-upload/" + token, type);
+		return baseUrl + "/v1/api/homepage-images/local-upload/" + token;
 	}
 
 	public void accept(String token, String type, InputStream input) throws IOException {
@@ -64,7 +72,7 @@ public class LocalHomepageImageStorage implements HomepageImageStorage {
 	}
 
 	public Path path(String key) {
-		if (key == null || !key.matches("homepage/[a-z_]+/[0-9a-f-]{36}\\.(jpg|png|webp)")) {
+		if (key == null || !key.matches("homepage/[a-z_]+/[0-9a-f-]{36}(-w?[0-9]+(-[0-9]+)*)?\\.(jpg|png|webp)")) {
 			throw HomepageImageException.invalid("올바른 로컬 사진 경로가 아닙니다.");
 		}
 		boolean knownSlot = java.util.Arrays.stream(HomepageImageSlot.values())

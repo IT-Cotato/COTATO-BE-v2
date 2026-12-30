@@ -3,6 +3,7 @@ package org.cotato.homepage.domain.homepageimage.service;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.util.List;
 
 import org.cotato.homepage.common.gcs.GcsImageStorage;
 import org.cotato.homepage.domain.homepageimage.model.HomepageImageException;
@@ -27,11 +28,14 @@ public class GcsHomepageImageStorage implements HomepageImageStorage {
 	private final Storage storage;
 
 	@Override
-	public Upload createUpload(HomepageImageSlot slot, String contentType) {
+	public Upload createUpload(HomepageImageSlot slot, String contentType, List<Integer> widths) {
+		HomepageImageKey key = HomepageImageKey.create(slot, HomepageImageFilePolicy.extension(contentType), widths);
 		try {
-			var upload = images.generatePresignedUrl("image." + HomepageImageFilePolicy.extension(contentType),
-				contentType, slot.prefix());
-			return new Upload(upload.s3Key(), upload.presignedUrl(), contentType);
+			List<SizedUpload> sized = key.widths().stream()
+				.map(width -> new SizedUpload(width, images.presign(key.sized(width), contentType).presignedUrl()))
+				.toList();
+			return new Upload(key.original(), images.presign(key.original(), contentType).presignedUrl(),
+				contentType, sized);
 		} catch (StorageException exception) {
 			throw new HomepageImageException(502, "사진 업로드 준비에 실패했습니다. 잠시 후 다시 시도해 주세요.");
 		}
