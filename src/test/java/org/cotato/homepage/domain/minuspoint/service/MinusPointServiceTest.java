@@ -3,6 +3,10 @@ package org.cotato.homepage.domain.minuspoint.service;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -10,6 +14,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.cotato.homepage.api.minuspoint.controller.MinusPointController;
 import org.cotato.homepage.common.error.ErrorCode;
 import org.cotato.homepage.common.error.exception.AppException;
 import org.cotato.homepage.domain.attendance.entity.Attendance;
@@ -39,9 +44,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.util.ReflectionTestUtils;
 
-/** 기존 점수·API 보존과 새 수동 상점의 합계·월별 통합 내역을 합성 기록으로 검증한다. */
+/** 기존 점수와 API를 보존하면서 회차별 점수와 수동 상점의 통합 조회를 검증한다. */
 @ExtendWith(MockitoExtension.class)
 class MinusPointServiceTest {
 
@@ -142,6 +151,52 @@ class MinusPointServiceTest {
 			.thenReturn(remaining);
 		assertEquals(-4, service.findMinusPointStatistics(14L, null, null).get(0).totalMinusPoint());
 		assertEquals(-4, service.findMyMinusPointDashboard(member).totalPoint());
+	}
+
+	@Test
+	void timelineShowsSavedPointsBeforeDeadlineWhileLegacyStillWaits() throws Exception {
+		// 1. 지각 출석·기타 벌점·네트워킹이 기록된 회차의 지각 마감은 아직 남아 있다.
+		LocalDateTime now = LocalDateTime.now();
+		Session session = Session.builder().number(0).generation(generation)
+			.sessionDateTime(now.minusMinutes(20)).build();
+		ReflectionTestUtils.setField(session, "id", 10L);
+		Attendance attendance = Attendance.builder().session(session)
+			.attendanceDeadLine(now.minusMinutes(5))
+			.lateDeadLine(now.plusMinutes(10)).build();
+		ReflectionTestUtils.setField(attendance, "id", 20L);
+		when(sessionReader.findAllByGeneration(generation)).thenReturn(List.of(session));
+		when(attendanceRepository.findAllBySessionIdsInQuery(anyList())).thenReturn(List.of(attendance));
+
+		// 2. 실제 컨트롤러와 서비스로 합계 및 두 상세 조회 응답을 확인한다.
+		var mvc = standaloneSetup(new MinusPointController(service))
+			.setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
+			.build();
+		var context = SecurityContextHolder.createEmptyContext();
+		context.setAuthentication(new UsernamePasswordAuthenticationToken(member, null, List.of()));
+		SecurityContextHolder.setContext(context);
+		try {
+			mvc.perform(get("/v1/api/minus-points/my/dashboard").accept(MediaType.APPLICATION_JSON))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.minusPoint").value(-7))
+				.andExpect(jsonPath("$.bonusPoint").value(2))
+				.andExpect(jsonPath("$.totalPoint").value(-5));
+			mvc.perform(get("/v1/api/minus-points/my").accept(MediaType.APPLICATION_JSON))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.records.length()").value(0));
+			mvc.perform(get("/v1/api/minus-points/my/timeline")
+				.accept(MediaType.APPLICATION_JSON)
+				.param("month", Integer.toString(session.getSessionDateTime().getMonthValue())))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.records.length()").value(3))
+				.andExpect(jsonPath("$.records[0].content").value("세션 지각"))
+				.andExpect(jsonPath("$.records[0].point").value(-4))
+				.andExpect(jsonPath("$.records[1].content").value("세션참여 불성실"))
+				.andExpect(jsonPath("$.records[1].point").value(-3))
+				.andExpect(jsonPath("$.records[2].point").value(2))
+				.andExpect(jsonPath("$.records[2].cumulativePoint").value(-5));
+		} finally {
+			SecurityContextHolder.clearContext();
+		}
 	}
 
 	@Test

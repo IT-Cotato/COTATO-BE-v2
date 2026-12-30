@@ -118,13 +118,5 @@ jobs:
           echo "Version: ${{ steps.version.outputs.version }}"
           echo "Type: ${{ steps.version.outputs.is_hotfix == 'true' && 'Hotfix' || 'Release' }}"
           echo "Synced: main -> develop"
-          echo "Next: Triggering production deployment"
+          echo "Production deployment runs separately (Deploy to Production)"
           echo "=========================================="
-
-  trigger-production-deploy:
-    name: Trigger Production Deployment
-    needs: create-tag
-    uses: ./.github/workflows/deploy-production.yml
-    with:
-      tag: ${{ needs.create-tag.outputs.tag_name }}
-    secrets: inherit
